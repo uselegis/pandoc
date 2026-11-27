@@ -916,6 +916,14 @@ isCaptionable (Paragraph _ [Drawing{}]) = True
 isCaptionable (Tbl{}) = True
 isCaptionable _ = False
 
+-- Legis patch: Word's own paragraph id (w14:paraId) travels as a bookmark named "lgs-<id>" at the start of the
+-- paragraph, so the reader can hand it on (see parPartToInlines' and makeHeaderAnchor' in Readers/Docx.hs).
+paraIdMark :: NameSpaces -> Element -> [ParPart]
+paraIdMark ns element =
+  case findAttrByName ns "w14" "paraId" element of
+    Just pid -> [BookMark "0" ("lgs-" <> T.toLower pid)]
+    Nothing  -> []
+
 elemToBodyPart :: NameSpaces -> Element -> D BodyPart
 elemToBodyPart ns element
   | isElem ns "m" "oMathPara" element = do
@@ -932,7 +940,7 @@ elemToBodyPart ns element
     parstyle <- elemToParagraphStyle ns element
                 <$> asks envParStyles
                 <*> asks envNumbering
-    parparts <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    parparts <- (paraIdMark ns element ++) . mconcat <$> mapD (elemToParPart ns) (elChildren element)
     case pHeading parstyle of
       Nothing -> mkListItem parstyle numId lvl parparts
       Just (parstylename, lev)
@@ -974,7 +982,7 @@ elemToBodyPart ns element
       modify $ \st -> st {stateFldCharState = emptyFldCharContents fldCharState}
       -- Word uses list enumeration for numbered headings, so we only
       -- want to infer a list from the styles if it is NOT a heading.
-      let parparts = parparts' ++ openFldCharsToParParts fldCharState
+      let parparts = paraIdMark ns element ++ parparts' ++ openFldCharsToParParts fldCharState
       case pHeading parstyle of
         Nothing | Just (numId, lvl) <- pNumInfo parstyle -> do
                     mkListItem parstyle numId lvl parparts

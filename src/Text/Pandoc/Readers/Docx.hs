@@ -449,6 +449,12 @@ parPartToInlines' (CommentEnd cmtId) = do
     _ -> return mempty
 parPartToInlines' (BookMark _ anchor) | anchor `elem` dummyAnchors =
   return mempty
+-- Legis patch: a paragraph id is emitted as an empty span, only with the styles extension (docx+styles).
+parPartToInlines' (BookMark _ anchor) | "lgs-" `T.isPrefixOf` anchor = do
+  extStylesEnabled <- asks (isEnabled Ext_styles . docxOptions)
+  return $ if extStylesEnabled
+              then spanWith (anchor, ["anchor"], []) mempty
+              else mempty
 parPartToInlines' (BookMark _ anchor) =
   -- We record these, so we can make sure not to overwrite
   -- user-defined anchor links with header auto ids.
@@ -596,6 +602,10 @@ handleCitation citation = do
           refs }
   return cs
 
+isParaIdSpan :: Inline -> Bool
+isParaIdSpan (Span (ident, ["anchor"], []) _) = "lgs-" `T.isPrefixOf` ident
+isParaIdSpan _ = False
+
 isAnchorSpan :: Inline -> Bool
 isAnchorSpan (Span (_, ["anchor"], []) _) = True
 isAnchorSpan _ = False
@@ -609,6 +619,11 @@ makeHeaderAnchor bs = traverse makeHeaderAnchor' bs
 makeHeaderAnchor' :: PandocMonad m => Block -> DocxContext m Block
 -- If there is an anchor already there (an anchor span in the header,
 -- to be exact), we rename and associate the new id with the old one.
+-- Legis patch: a heading keeps its paragraph id as the attribute para-id; its identifier stays pandoc's own.
+makeHeaderAnchor' (Header n (ident, classes, kvs) ils)
+  | (c:_) <- filter isParaIdSpan ils
+  , (Span (anchIdent, _, _) _) <- c =
+    makeHeaderAnchor' $ Header n (ident, classes, ("para-id", T.drop 4 anchIdent) : kvs) (filter (/= c) ils)
 makeHeaderAnchor' (Header n (ident, classes, kvs) ils)
   | (c:_) <- filter isAnchorSpan ils
   , (Span (anchIdent, ["anchor"], _) cIls) <- c = do
@@ -944,7 +959,9 @@ removeOrphanAnchors'' :: PandocMonad m => Inline -> DocxContext m [Inline]
 removeOrphanAnchors'' s@(Span (ident, classes, _) ils)
   | "anchor" `elem` classes = do
       anchorSet <- gets docxAnchorSet
-      return $ if ident `Set.member` anchorSet
+      -- Legis patch: a bookmark whose name starts with "lgs-" carries a paragraph's stable id and is kept even
+      -- when no link points to it.
+      return $ if ident `Set.member` anchorSet || "lgs-" `T.isPrefixOf` ident
                then [s]
                else ils
 removeOrphanAnchors'' il = return [il]
